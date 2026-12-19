@@ -5,11 +5,15 @@
 @using JoinRpg.Web.Finances.Incomes
 @inject IIncomesClient Client
 @inject ILogger<IncomesPage> Logger
+@inject NavigationManager NavigationManager
+@inject IJSRuntime Js
 
 @* Страница «Доходы» (ADR033 §6): грид всех доходов проекта с действиями в строках, диалог
    создания/правки и диалог «Получил». Права (ADR033 §4): без права на деньги — только новый доход
    на себя и однократная запись факта своего дохода; правка и удаление — только с правом на деньги.
-   Удалённый доход не меняется. Окончательно права проверяет сервер. *@
+   Удалённый доход не меняется. Окончательно права проверяет сервер.
+   Параметр ?create=1 (кнопка «Новый доход» на сводке по деньгам) — диалог создания
+   открывается сразу после загрузки страницы. *@
 @if (loadError is not null)
 {
     <JoinAlert Variation="VariationStyleEnum.Danger">@loadError</JoinAlert>
@@ -69,6 +73,12 @@ else
     private string? loadError;
     private string? actionError;
     private bool addAnother;
+    private bool createRequested;
+
+    protected override void OnInitialized()
+    {
+        createRequested = CreateQueryFlag.IsRequested(NavigationManager);
+    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -80,6 +90,18 @@ else
         {
             Logger.LogError(exception, "Ошибка загрузки доходов проекта {ProjectId}", ProjectId);
             loadError = "Не удалось загрузить доходы. Обновите страницу и попробуйте ещё раз.";
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Диалог открываем не раньше, чем он появится в разметке: пока идёт загрузка, рендерится
+        // JoinLoadingMessage, и @ref на диалог ещё null. Условие сработает на первом рендере с диалогом.
+        if (createRequested && editDialog is not null)
+        {
+            createRequested = false;
+            await StartCreate();
+            await CreateQueryFlag.CleanFromAddress(NavigationManager, Js);
         }
     }
 

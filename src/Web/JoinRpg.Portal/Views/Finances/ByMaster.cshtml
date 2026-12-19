@@ -31,3 +31,9 @@
            render-mode="WebAssembly"
            param-ProjectId="@(new ProjectIdentification(Model.ProjectId))" />
 
+<h3>Мои доходы</h3>
+
+<component type="typeof(JoinRpg.Blazor.Client.Incomes.MyIncomesLoader)"
+           render-mode="WebAssembly"
+           param-ProjectId="@(new ProjectIdentification(Model.ProjectId))" />
+
