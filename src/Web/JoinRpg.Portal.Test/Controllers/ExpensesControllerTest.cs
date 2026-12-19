@@ -51,12 +51,17 @@ public class ExpensesControllerTest
             OccurredAt: null,
             State: BudgetItemState.Proposed,
             MasterId: masterId,
-            CreatedById: new(otherMaster.UserId));
+            CreatedById: new(otherMaster.UserId),
+            Kind: BudgetItemKind.Expense);
+        var repository = new FakeBudgetItemRepository { Expenses = [expense] };
         var controller = CreateController(
-            new FakeBudgetItemRepository { Expenses = [expense] },
+            repository,
             metadataRepository: new FakeProjectMetadataRepository(mock.ProjectInfo));
 
         var result = await controller.List(ProjectId);
+
+        // Контроллер расходов читает только расходы (ADR033 §2)
+        repository.RequestedKind.ShouldBe(BudgetItemKind.Expense);
 
         var dto = result.Result.ShouldBeOfType<OkObjectResult>().Value
             .ShouldBeAssignableTo<IReadOnlyList<ExpenseViewModel>>()!.Single();
@@ -79,6 +84,7 @@ public class ExpensesControllerTest
         _ = await controller.My(ProjectId);
 
         repository.ByMaster.ShouldBe(MasterId);
+        repository.RequestedKind.ShouldBe(BudgetItemKind.Expense);
     }
 
     [Fact]
@@ -276,9 +282,12 @@ public class ExpensesControllerTest
     [Fact]
     public async Task CategoryPathSuggestionsPassesServiceResultThrough()
     {
-        var controller = CreateController(service: new FakeExpenseService { Suggestions = ["Аренда базы", "Транспорт"] });
+        var service = new FakeExpenseService { Suggestions = ["Аренда базы", "Транспорт"] };
+        var controller = CreateController(service: service);
 
         var result = await controller.CategoryPathSuggestions(ProjectId);
+
+        service.SuggestionsKind.ShouldBe(BudgetItemKind.Expense);
 
         result.Result.ShouldBeOfType<OkObjectResult>().Value
             .ShouldBeAssignableTo<IReadOnlyCollection<string>>()!.ShouldBe(["Аренда базы", "Транспорт"]);
@@ -301,12 +310,16 @@ public class ExpensesControllerTest
             OccurredAt: null,
             State: BudgetItemState.Approved,
             MasterId: masterId,
-            CreatedById: masterId);
+            CreatedById: masterId,
+            Kind: BudgetItemKind.Expense);
+        var repository = new FakeBudgetItemRepository { Expenses = [expense] };
         var controller = CreateController(
-            repository: new FakeBudgetItemRepository { Expenses = [expense] },
+            repository: repository,
             metadataRepository: new FakeProjectMetadataRepository(mock.ProjectInfo));
 
         var result = await controller.Export(ProjectId, "xlsx");
+
+        repository.RequestedKind.ShouldBe(BudgetItemKind.Expense);
 
         var file = result.ShouldBeOfType<FileContentResult>();
         file.ContentType.ShouldBe("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
@@ -400,16 +413,23 @@ public class ExpensesControllerTest
 
         public UserIdentification? ByMaster { get; private set; }
 
-        public Task<IReadOnlyCollection<BudgetItemInfo>> GetBudgetItems(ProjectIdentification projectId)
-            => Task.FromResult(Expenses);
+        /// <summary>Вид статей, запрошенный последним чтением, — контроллер расходов обязан просить только расходы.</summary>
+        public BudgetItemKind? RequestedKind { get; private set; }
 
-        public Task<IReadOnlyCollection<BudgetItemInfo>> GetBudgetItemsByMaster(ProjectIdentification projectId, UserIdentification masterId)
+        public Task<IReadOnlyCollection<BudgetItemInfo>> GetBudgetItems(ProjectIdentification projectId, BudgetItemKind kind)
         {
-            ByMaster = masterId;
+            RequestedKind = kind;
             return Task.FromResult(Expenses);
         }
 
-        public Task<IReadOnlyCollection<BudgetCategoryInfo>> GetCategories(ProjectIdentification projectId)
+        public Task<IReadOnlyCollection<BudgetItemInfo>> GetBudgetItemsByMaster(ProjectIdentification projectId, UserIdentification masterId, BudgetItemKind kind)
+        {
+            ByMaster = masterId;
+            RequestedKind = kind;
+            return Task.FromResult(Expenses);
+        }
+
+        public Task<IReadOnlyCollection<BudgetCategoryInfo>> GetCategories(ProjectIdentification projectId, BudgetItemKind kind)
             => throw new NotSupportedException();
 
         public Task<bool> HasActualExpensesInPeriod(ProjectIdentification projectId, DateTime fromUtc, DateTime toUtc)
@@ -454,8 +474,22 @@ public class ExpensesControllerTest
         }
 
         public Task RejectExpense(BudgetItemIdentification expenseId, MarkdownString? comment) => throw new NotSupportedException();
-        public Task<IReadOnlyCollection<string>> LoadCategoryPathSuggestions(ProjectIdentification projectId)
-            => Task.FromResult(Suggestions);
+
+        public Task<BudgetItemIdentification> CreateIncome(ProjectIdentification projectId, CreateIncomeRequest request) => throw new NotSupportedException();
+
+        public Task EditIncome(BudgetItemIdentification incomeId, EditIncomeRequest request) => throw new NotSupportedException();
+
+        public Task SetIncomeActual(BudgetItemIdentification incomeId, IncomeActualRequest request) => throw new NotSupportedException();
+
+        public Task DeleteIncome(BudgetItemIdentification incomeId) => throw new NotSupportedException();
+
+        public BudgetItemKind? SuggestionsKind { get; private set; }
+
+        public Task<IReadOnlyCollection<string>> LoadCategoryPathSuggestions(ProjectIdentification projectId, BudgetItemKind kind)
+        {
+            SuggestionsKind = kind;
+            return Task.FromResult(Suggestions);
+        }
 
         public IReadOnlyCollection<string> Suggestions { get; init; } = [];
     }

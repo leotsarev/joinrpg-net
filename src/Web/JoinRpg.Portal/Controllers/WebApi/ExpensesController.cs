@@ -32,14 +32,14 @@ public class ExpensesController(
     public async Task<ActionResult<IReadOnlyList<ExpenseViewModel>>> List(ProjectIdentification projectId)
     {
         var projectInfo = await projectMetadataRepository.GetProjectMetadata(projectId);
-        return Ok(ToDtos(projectInfo, await expenseRepository.GetBudgetItems(projectId)));
+        return Ok(ToDtos(projectInfo, await expenseRepository.GetBudgetItems(projectId, BudgetItemKind.Expense)));
     }
 
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<ExpenseViewModel>>> My(ProjectIdentification projectId)
     {
         var projectInfo = await projectMetadataRepository.GetProjectMetadata(projectId);
-        return Ok(ToDtos(projectInfo, await expenseRepository.GetBudgetItemsByMaster(projectId, currentUserAccessor.UserIdentification)));
+        return Ok(ToDtos(projectInfo, await expenseRepository.GetBudgetItemsByMaster(projectId, currentUserAccessor.UserIdentification, BudgetItemKind.Expense)));
     }
 
     /// <summary>Может ли текущий мастер одобрять и отклонять расходы — для кнопок на странице.</summary>
@@ -53,7 +53,7 @@ public class ExpensesController(
     /// <summary>Полные пути категорий с не отклонёнными расходами и их предков — подсказки поля «Категория».</summary>
     [HttpGet]
     public async Task<ActionResult<IReadOnlyCollection<string>>> CategoryPathSuggestions(ProjectIdentification projectId)
-        => Ok(await expenseService.LoadCategoryPathSuggestions(projectId));
+        => Ok(await expenseService.LoadCategoryPathSuggestions(projectId, BudgetItemKind.Expense));
 
     /// <summary>Текущий пользователь — мастер по умолчанию в форме нового расхода.</summary>
     [HttpGet]
@@ -65,7 +65,7 @@ public class ExpensesController(
     public async Task<ActionResult> Export(ProjectIdentification projectId, string? export)
     {
         var projectInfo = await projectMetadataRepository.GetProjectMetadata(projectId);
-        var expenses = await expenseRepository.GetBudgetItems(projectId);
+        var expenses = await expenseRepository.GetBudgetItems(projectId, BudgetItemKind.Expense);
         var exportType = ExportTypeNameParserHelper.ToExportType(export) ?? ExportType.ExcelXml;
         var masterNames = MasterNames(projectInfo);
         var items = expenses.Select(expense => new ExpenseExportItem(

@@ -105,6 +105,7 @@ public class BudgetItemServiceTest
         var expense = expenses.ShouldHaveSingleItem();
         expenseId.BudgetItemId.ShouldBe(expense.BudgetItemId);
         expense.State.ShouldBe(BudgetItemState.Proposed);
+        expense.Kind.ShouldBe(BudgetItemKind.Expense);
         expense.ProjectId.ShouldBe(ProjectId.Value);
         expense.MasterId.ShouldBe(mock.Master.UserId);
         expense.CreatedById.ShouldBe(mock.Master.UserId);
@@ -112,6 +113,7 @@ public class BudgetItemServiceTest
         expense.PlannedPrice.ShouldBe(5000);
 
         categories.Count.ShouldBe(2);
+        categories.ShouldAllBe(c => c.Kind == BudgetItemKind.Expense);
         var root = categories.Single(c => c.Name == "Аренда базы");
         var leaf = categories.Single(c => c.Name == "Жилые корпуса");
         root.ParentCategoryId.ShouldBeNull();
@@ -183,7 +185,7 @@ public class BudgetItemServiceTest
             ProjectId,
             CreateRequest(new UserIdentification(mock.Master.UserId), categoryPath: "Транспорт"));
 
-        var suggestions = await service.LoadCategoryPathSuggestions(ProjectId);
+        var suggestions = await service.LoadCategoryPathSuggestions(ProjectId, BudgetItemKind.Expense);
 
         // Каждый узел пути — самостоятельный вариант: лист даёт и промежуточные уровни,
         // их тоже можно выбрать в поле «Категория»; сортировка по алфавиту
@@ -202,7 +204,7 @@ public class BudgetItemServiceTest
             ProjectId,
             CreateRequest(new UserIdentification(mock.Master.UserId), categoryPath: "Аренда базы\\Полигон"));
 
-        var suggestions = await service.LoadCategoryPathSuggestions(ProjectId);
+        var suggestions = await service.LoadCategoryPathSuggestions(ProjectId, BudgetItemKind.Expense);
 
         suggestions.ShouldBe(["Аренда базы", "Аренда базы\\Полигон"]);
     }
@@ -212,7 +214,7 @@ public class BudgetItemServiceTest
     {
         var service = CreateService(mock.Master.UserId);
 
-        var suggestions = await service.LoadCategoryPathSuggestions(ProjectId);
+        var suggestions = await service.LoadCategoryPathSuggestions(ProjectId, BudgetItemKind.Expense);
 
         suggestions.ShouldBeEmpty();
     }
@@ -1106,4 +1108,425 @@ public class BudgetItemServiceTest
         approvalReset.ShouldBeFalse();
         expenses.ShouldHaveSingleItem().State.ShouldBe(BudgetItemState.Proposed);
     }
+
+    #region Доходы (ADR033)
+
+    private static CreateIncomeRequest CreateIncomeRequest(
+        UserIdentification masterId,
+        string categoryPath = "Спонсоры\\Магазины",
+        int? actualQuantity = null,
+        decimal? actualPrice = null)
+        => new(masterId, "Спонсорский взнос", categoryPath, 1, 10000, null, new MarkdownString("От магазина"), actualQuantity, actualPrice);
+
+    private static EditIncomeRequest EditIncomeRequest(
+        UserIdentification masterId,
+        string categoryPath = "Спонсоры\\Магазины",
+        int? actualQuantity = null,
+        decimal? actualPrice = null)
+        => new(masterId, "Спонсорский взнос (уточнено)", categoryPath, 2, 7000, new DateOnly(2026, 9, 1), null, actualQuantity, actualPrice);
+
+    private static readonly IncomeActualRequest ActualIncome = new(1, 9000, new DateOnly(2026, 8, 20));
+
+    private async Task<BudgetItemIdentification> CreateIncomeAsMaster(int masterId)
+        => await CreateService(masterId).CreateIncome(ProjectId, CreateIncomeRequest(new UserIdentification(masterId)));
+
+    /// <summary>Отбирает у мастера право распоряжаться деньгами (например, после того как он завёл доход).</summary>
+    private void RevokeMoney(User master)
+    {
+        mock.Project.ProjectAcls.Single(acl => acl.UserId == master.UserId).CanManageMoney = false;
+        mock.ReInitProjectInfo();
+    }
+
+    [Fact]
+    public async Task CreateIncome_OwnWithoutMoneyRights_CreatesApprovedIncomeInIncomeTree()
+    {
+        var master = CreateMasterWithoutMoney();
+
+        var incomeId = await CreateService(master.UserId).CreateIncome(
+            ProjectId,
+            CreateIncomeRequest(new UserIdentification(master.UserId)));
+
+        var income = expenses.ShouldHaveSingleItem();
+        incomeId.BudgetItemId.ShouldBe(income.BudgetItemId);
+        income.Kind.ShouldBe(BudgetItemKind.Income);
+        income.State.ShouldBe(BudgetItemState.Approved);
+        income.MasterId.ShouldBe(master.UserId);
+        income.CreatedById.ShouldBe(master.UserId);
+        income.PlannedQuantity.ShouldBe(1);
+        income.PlannedPrice.ShouldBe(10000);
+        income.ActualQuantity.ShouldBeNull();
+        categories.Count.ShouldBe(2);
+        categories.ShouldAllBe(c => c.Kind == BudgetItemKind.Income);
+        income.CategoryPathIds.ShouldBe(categories.Select(c => c.BudgetCategoryId).ToArray());
+        // Согласования у дохода нет — истории при создании тоже
+        approvals.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task CreateIncome_ForOtherMasterWithoutMoneyRights_Throws()
+    {
+        var master = CreateMasterWithoutMoney();
+
+        await Should.ThrowAsync<NoAccessToProjectException>(() => CreateService(master.UserId).CreateIncome(
+            ProjectId,
+            CreateIncomeRequest(new UserIdentification(mock.Master.UserId))));
+
+        expenses.ShouldBeEmpty();
+        categories.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task CreateIncome_ForOtherMasterWithMoneyRights_RecordsThatMaster()
+    {
+        var other = CreateMasterWithoutMoney();
+
+        await CreateService(mock.Master.UserId).CreateIncome(
+            ProjectId,
+            CreateIncomeRequest(new UserIdentification(other.UserId)));
+
+        var income = expenses.ShouldHaveSingleItem();
+        income.MasterId.ShouldBe(other.UserId);
+        income.CreatedById.ShouldBe(mock.Master.UserId);
+        income.State.ShouldBe(BudgetItemState.Approved);
+    }
+
+    [Fact]
+    public async Task CreateIncome_WithMasterIdOfNonMaster_Throws()
+    {
+        await Should.ThrowAsync<NoAccessToProjectException>(() => CreateService(mock.Master.UserId).CreateIncome(
+            ProjectId,
+            CreateIncomeRequest(new UserIdentification(999))));
+
+        expenses.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task CreateIncome_ByPlayerNotInProject_Throws()
+    {
+        await Should.ThrowAsync<NoAccessToProjectException>(() => CreateService(mock.Player.UserId).CreateIncome(
+            ProjectId,
+            CreateIncomeRequest(new UserIdentification(mock.Player.UserId))));
+
+        expenses.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(1, null)]
+    [InlineData(null, 100)]
+    public async Task CreateIncome_WithPartialActual_Throws(int? actualQuantity, int? actualPrice)
+    {
+        await Should.ThrowAsync<JoinValidationException>(() => CreateService(mock.Master.UserId).CreateIncome(
+            ProjectId,
+            CreateIncomeRequest(new UserIdentification(mock.Master.UserId), actualQuantity: actualQuantity, actualPrice: actualPrice)));
+
+        expenses.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task CreateIncome_WithActual_StoresActual()
+    {
+        await CreateService(mock.Master.UserId).CreateIncome(
+            ProjectId,
+            CreateIncomeRequest(new UserIdentification(mock.Master.UserId), actualQuantity: 1, actualPrice: 9500));
+
+        var income = expenses.ShouldHaveSingleItem();
+        income.ActualQuantity.ShouldBe(1);
+        income.ActualPrice.ShouldBe(9500);
+        income.State.ShouldBe(BudgetItemState.Approved);
+    }
+
+    [Fact]
+    public async Task CreateIncome_OwnWithActualWithoutMoneyRights_StoresActualAndForbidsSecondActual()
+    {
+        var master = CreateMasterWithoutMoney();
+        var service = CreateService(master.UserId);
+
+        var incomeId = await service.CreateIncome(
+            ProjectId,
+            CreateIncomeRequest(new UserIdentification(master.UserId), actualQuantity: 1, actualPrice: 9500));
+
+        var income = expenses.ShouldHaveSingleItem();
+        income.ActualQuantity.ShouldBe(1);
+        income.ActualPrice.ShouldBe(9500);
+        _ = await Should.ThrowAsync<NoAccessToProjectException>(() => service.SetIncomeActual(incomeId, ActualIncome));
+    }
+
+    [Fact]
+    public async Task SetIncomeActual_OwnWithoutActualWithoutMoneyRights_StoresActualAndKeepsApproved()
+    {
+        var master = CreateMasterWithoutMoney();
+        var incomeId = await CreateIncomeAsMaster(master.UserId);
+
+        await CreateService(master.UserId).SetIncomeActual(incomeId, ActualIncome);
+
+        var income = expenses.ShouldHaveSingleItem();
+        income.ActualQuantity.ShouldBe(1);
+        income.ActualPrice.ShouldBe(9000);
+        income.OccurredAt.ShouldBe(new DateTime(2026, 8, 20));
+        income.State.ShouldBe(BudgetItemState.Approved);
+        approvals.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task SetIncomeActual_SecondTimeWithoutMoneyRights_ThrowsAndKeepsActual()
+    {
+        var master = CreateMasterWithoutMoney();
+        var incomeId = await CreateIncomeAsMaster(master.UserId);
+        var service = CreateService(master.UserId);
+        await service.SetIncomeActual(incomeId, ActualIncome);
+
+        // Уже записанный факт мастер без права на деньги изменить не может (ADR033 §4)
+        await Should.ThrowAsync<NoAccessToProjectException>(() => service.SetIncomeActual(
+            incomeId,
+            new IncomeActualRequest(1, 1, new DateOnly(2026, 8, 21))));
+
+        var income = expenses.ShouldHaveSingleItem();
+        income.ActualPrice.ShouldBe(9000);
+        income.OccurredAt.ShouldBe(new DateTime(2026, 8, 20));
+    }
+
+    [Fact]
+    public async Task SetIncomeActual_ForeignIncomeWithoutMoneyRights_Throws()
+    {
+        var owner = CreateMasterWithoutMoney();
+        var incomeId = await CreateIncomeAsMaster(owner.UserId);
+        var foreign = CreateMasterWithoutMoney("Чужой");
+
+        await Should.ThrowAsync<NoAccessToProjectException>(() => CreateService(foreign.UserId).SetIncomeActual(incomeId, ActualIncome));
+
+        expenses.ShouldHaveSingleItem().ActualQuantity.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task SetIncomeActual_AuthorNotMasterWithoutMoneyRights_Throws()
+    {
+        // Автор завёл доход на другого мастера, пока у него было право на деньги, потом право отобрали:
+        // авторство прав на доход не даёт (в отличие от расходов)
+        var author = CreateMaster("Автор");
+        var owner = CreateMasterWithoutMoney();
+        var incomeId = await CreateService(author.UserId).CreateIncome(
+            ProjectId,
+            CreateIncomeRequest(new UserIdentification(owner.UserId)));
+        RevokeMoney(author);
+
+        await Should.ThrowAsync<NoAccessToProjectException>(() => CreateService(author.UserId).SetIncomeActual(incomeId, ActualIncome));
+        await Should.ThrowAsync<NoAccessToProjectException>(() => CreateService(author.UserId).EditIncome(
+            incomeId,
+            EditIncomeRequest(new UserIdentification(owner.UserId))));
+        await Should.ThrowAsync<NoAccessToProjectException>(() => CreateService(author.UserId).DeleteIncome(incomeId));
+
+        var income = expenses.ShouldHaveSingleItem();
+        income.CreatedById.ShouldBe(author.UserId);
+        income.ActualQuantity.ShouldBeNull();
+        income.Name.ShouldBe("Спонсорский взнос");
+        income.State.ShouldBe(BudgetItemState.Approved);
+    }
+
+    [Fact]
+    public async Task SetIncomeActual_WithMoneyRights_OverwritesForeignActual()
+    {
+        var owner = CreateMasterWithoutMoney();
+        var incomeId = await CreateIncomeAsMaster(owner.UserId);
+        await CreateService(owner.UserId).SetIncomeActual(incomeId, ActualIncome);
+
+        await CreateService(mock.Master.UserId).SetIncomeActual(incomeId, new IncomeActualRequest(2, 4000, new DateOnly(2026, 8, 25)));
+
+        var income = expenses.ShouldHaveSingleItem();
+        income.ActualQuantity.ShouldBe(2);
+        income.ActualPrice.ShouldBe(4000);
+        income.State.ShouldBe(BudgetItemState.Approved);
+    }
+
+    [Fact]
+    public async Task EditIncome_OwnWithoutMoneyRights_ThrowsAndKeepsIncome()
+    {
+        var master = CreateMasterWithoutMoney();
+        var incomeId = await CreateIncomeAsMaster(master.UserId);
+
+        await Should.ThrowAsync<NoAccessToProjectException>(() => CreateService(master.UserId).EditIncome(
+            incomeId,
+            EditIncomeRequest(new UserIdentification(master.UserId))));
+
+        var income = expenses.ShouldHaveSingleItem();
+        income.Name.ShouldBe("Спонсорский взнос");
+        income.PlannedQuantity.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task EditIncome_WithMoneyRights_EditsEverythingAndKeepsApproved()
+    {
+        var owner = CreateMasterWithoutMoney();
+        var incomeId = await CreateIncomeAsMaster(owner.UserId);
+        var newMaster = CreateMaster("Master3");
+
+        await CreateService(mock.Master.UserId).EditIncome(
+            incomeId,
+            EditIncomeRequest(new UserIdentification(newMaster.UserId), categoryPath: "Гранты", actualQuantity: 2, actualPrice: 6500));
+
+        var income = expenses.ShouldHaveSingleItem();
+        income.MasterId.ShouldBe(newMaster.UserId);
+        income.Name.ShouldBe("Спонсорский взнос (уточнено)");
+        income.PlannedQuantity.ShouldBe(2);
+        income.PlannedPrice.ShouldBe(7000);
+        income.ActualQuantity.ShouldBe(2);
+        income.ActualPrice.ShouldBe(6500);
+        income.OccurredAt.ShouldBe(new DateTime(2026, 9, 1));
+        var grants = categories.Single(c => c.Name == "Гранты");
+        grants.Kind.ShouldBe(BudgetItemKind.Income);
+        income.CategoryId.ShouldBe(grants.BudgetCategoryId);
+        // Рост плана и факта выше плана у дохода одобрения не сбрасывает — правил сброса нет
+        income.State.ShouldBe(BudgetItemState.Approved);
+        income.Kind.ShouldBe(BudgetItemKind.Income);
+    }
+
+    [Fact]
+    public async Task EditIncome_WithMasterIdOfNonMaster_Throws()
+    {
+        var incomeId = await CreateIncomeAsMaster(mock.Master.UserId);
+
+        await Should.ThrowAsync<NoAccessToProjectException>(() => CreateService(mock.Master.UserId).EditIncome(
+            incomeId,
+            EditIncomeRequest(new UserIdentification(999))));
+
+        expenses.ShouldHaveSingleItem().MasterId.ShouldBe(mock.Master.UserId);
+    }
+
+    [Fact]
+    public async Task DeleteIncome_WithMoneyRights_RejectsAndWritesHistory()
+    {
+        var incomeId = await CreateIncomeAsMaster(mock.Master.UserId);
+
+        await CreateService(mock.Master.UserId).DeleteIncome(incomeId);
+
+        var income = expenses.ShouldHaveSingleItem();
+        income.State.ShouldBe(BudgetItemState.Rejected);
+        var approval = approvals.ShouldHaveSingleItem();
+        approval.BudgetItemId.ShouldBe(income.BudgetItemId);
+        approval.State.ShouldBe(BudgetItemState.Rejected);
+        approval.ApprovedById.ShouldBe(mock.Master.UserId);
+    }
+
+    [Fact]
+    public async Task DeleteIncome_Twice_DoesNotWriteSecondRecord()
+    {
+        var incomeId = await CreateIncomeAsMaster(mock.Master.UserId);
+        var service = CreateService(mock.Master.UserId);
+        await service.DeleteIncome(incomeId);
+
+        await service.DeleteIncome(incomeId);
+
+        expenses.ShouldHaveSingleItem().State.ShouldBe(BudgetItemState.Rejected);
+        approvals.ShouldHaveSingleItem();
+    }
+
+    [Fact]
+    public async Task DeleteIncome_OwnWithoutMoneyRights_ThrowsAndKeepsIncome()
+    {
+        var master = CreateMasterWithoutMoney();
+        var incomeId = await CreateIncomeAsMaster(master.UserId);
+
+        await Should.ThrowAsync<NoAccessToProjectException>(() => CreateService(master.UserId).DeleteIncome(incomeId));
+
+        expenses.ShouldHaveSingleItem().State.ShouldBe(BudgetItemState.Approved);
+        approvals.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task DeletedIncome_CannotBeEditedOrGetActual()
+    {
+        var incomeId = await CreateIncomeAsMaster(mock.Master.UserId);
+        var service = CreateService(mock.Master.UserId);
+        await service.DeleteIncome(incomeId);
+
+        await Should.ThrowAsync<JoinValidationException>(() => service.EditIncome(
+            incomeId,
+            EditIncomeRequest(new UserIdentification(mock.Master.UserId))));
+        await Should.ThrowAsync<JoinValidationException>(() => service.SetIncomeActual(incomeId, ActualIncome));
+
+        var income = expenses.ShouldHaveSingleItem();
+        income.State.ShouldBe(BudgetItemState.Rejected);
+        income.Name.ShouldBe("Спонсорский взнос");
+        income.ActualQuantity.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task ExpenseOperations_OnIncome_ThrowNotFound()
+    {
+        var incomeId = await CreateIncomeAsMaster(mock.Master.UserId);
+        var service = CreateService(mock.Master.UserId);
+
+        await Should.ThrowAsync<JoinRpgEntityNotFoundException>(() => service.EditExpense(
+            incomeId,
+            EditRequest(new UserIdentification(mock.Master.UserId))));
+        await Should.ThrowAsync<JoinRpgEntityNotFoundException>(() => service.SetExpenseActual(
+            incomeId,
+            new ExpenseActualRequest(1, 1, new DateOnly(2026, 8, 20))));
+        await Should.ThrowAsync<JoinRpgEntityNotFoundException>(() => service.ApproveExpense(incomeId, null));
+        await Should.ThrowAsync<JoinRpgEntityNotFoundException>(() => service.RejectExpense(incomeId, null));
+
+        var income = expenses.ShouldHaveSingleItem();
+        income.State.ShouldBe(BudgetItemState.Approved);
+        income.Name.ShouldBe("Спонсорский взнос");
+        approvals.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task IncomeOperations_OnExpense_ThrowNotFound()
+    {
+        var expenseId = await CreateExpenseAsMaster();
+        var service = CreateService(mock.Master.UserId);
+
+        await Should.ThrowAsync<JoinRpgEntityNotFoundException>(() => service.EditIncome(
+            expenseId,
+            EditIncomeRequest(new UserIdentification(mock.Master.UserId))));
+        await Should.ThrowAsync<JoinRpgEntityNotFoundException>(() => service.SetIncomeActual(expenseId, ActualIncome));
+        await Should.ThrowAsync<JoinRpgEntityNotFoundException>(() => service.DeleteIncome(expenseId));
+
+        var expense = expenses.ShouldHaveSingleItem();
+        expense.State.ShouldBe(BudgetItemState.Proposed);
+        expense.Name.ShouldBe("Аренда домика");
+        expense.ActualQuantity.ShouldBeNull();
+        approvals.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task SamePathForExpenseAndIncome_CreatesSeparateCategoryTrees()
+    {
+        var service = CreateService(mock.Master.UserId);
+        await service.CreateExpense(ProjectId, CreateRequest(new UserIdentification(mock.Master.UserId), categoryPath: "Мерч\\Футболки"));
+
+        await service.CreateIncome(ProjectId, CreateIncomeRequest(new UserIdentification(mock.Master.UserId), categoryPath: "мерч\\Футболки"));
+
+        categories.Count.ShouldBe(4);
+        var expense = expenses.Single(e => e.Kind == BudgetItemKind.Expense);
+        var income = expenses.Single(e => e.Kind == BudgetItemKind.Income);
+        income.CategoryPathIds.ShouldNotContain(id => expense.CategoryPathIds.Contains(id));
+        income.CategoryPathIds.ShouldAllBe(id => categories.Single(c => c.BudgetCategoryId == id).Kind == BudgetItemKind.Income);
+        expense.CategoryPathIds.ShouldAllBe(id => categories.Single(c => c.BudgetCategoryId == id).Kind == BudgetItemKind.Expense);
+    }
+
+    [Fact]
+    public async Task LoadCategoryPathSuggestions_ReturnsOnlyRequestedKind()
+    {
+        var service = CreateService(mock.Master.UserId);
+        await CreateExpenseAsMaster();
+        await service.CreateIncome(ProjectId, CreateIncomeRequest(new UserIdentification(mock.Master.UserId), categoryPath: "Гранты"));
+
+        (await service.LoadCategoryPathSuggestions(ProjectId, BudgetItemKind.Expense))
+            .ShouldBe(["Аренда базы", "Аренда базы\\Жилые корпуса"]);
+        (await service.LoadCategoryPathSuggestions(ProjectId, BudgetItemKind.Income))
+            .ShouldBe(["Гранты"]);
+    }
+
+    [Fact]
+    public async Task LoadCategoryPathSuggestions_SkipsDeletedIncomes()
+    {
+        var service = CreateService(mock.Master.UserId);
+        var incomeId = await service.CreateIncome(ProjectId, CreateIncomeRequest(new UserIdentification(mock.Master.UserId), categoryPath: "Гранты"));
+        await service.DeleteIncome(incomeId);
+
+        (await service.LoadCategoryPathSuggestions(ProjectId, BudgetItemKind.Income)).ShouldBeEmpty();
+    }
+
+    #endregion
 }

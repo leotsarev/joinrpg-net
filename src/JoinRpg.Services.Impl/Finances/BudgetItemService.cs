@@ -20,27 +20,20 @@ internal class BudgetItemService(
         _ = projectInfo.RequestMasterAccess(request.MasterId);
         ValidateActualPair(request.ActualQuantity, request.ActualPrice);
 
-        var category = await categoryResolver.ResolveCategoryPath(projectInfo.ProjectId, request.CategoryPath);
-
-        var now = DateTime.UtcNow;
-        var expense = new BudgetItem
-        {
-            ProjectId = projectInfo.ProjectId.Value,
-            Name = request.Name,
-            Description = new MarkdownDbValue(request.Description?.Value),
-            MasterId = request.MasterId.Value,
-            CategoryId = category.LeafId,
-            CategoryPathIds = category.PathIds,
-            PlannedQuantity = request.PlannedQuantity,
-            PlannedPrice = request.PlannedPrice,
-            ActualQuantity = request.ActualQuantity,
-            ActualPrice = request.ActualPrice,
-            OccurredAt = request.OccurredAt?.ToDateTime(TimeOnly.MinValue),
-            State = BudgetItemState.Proposed,
-        };
-        EntityAudit.MarkCreated(expense, now, currentUserAccessor.UserId);
-        _ = unitOfWork.GetDbSet<BudgetItem>().Add(expense);
-        await unitOfWork.SaveChangesAsync();
+        var expense = await AddBudgetItem(
+            projectInfo,
+            BudgetItemKind.Expense,
+            BudgetItemState.Proposed,
+            new BudgetItemFields(
+                request.MasterId,
+                request.Name,
+                request.CategoryPath,
+                request.PlannedQuantity,
+                request.PlannedPrice,
+                request.OccurredAt,
+                request.Description,
+                request.ActualQuantity,
+                request.ActualPrice));
         logger.LogInformation(
             "Создан расход {expenseId} в проекте {projectId}: {name}, мастер {masterId}",
             expense.BudgetItemId,
@@ -53,21 +46,21 @@ internal class BudgetItemService(
     public async Task<bool> EditExpense(BudgetItemIdentification expenseId, EditExpenseRequest request)
     {
         var projectInfo = await RequestMasterAccess(expenseId.ProjectId);
-        var expense = await LoadExpense(expenseId);
+        var expense = await LoadBudgetItem(expenseId, BudgetItemKind.Expense);
         RequestOwnExpenseAccess(projectInfo, expense);
         ValidateActualPair(request.ActualQuantity, request.ActualPrice);
 
-        if (projectInfo.HasMasterAccess(currentUserAccessor, Permission.CanManageMoney))
+        if (HasMoneyAccess(projectInfo))
         {
             _ = projectInfo.RequestMasterAccess(request.MasterId);
         }
         else if (request.MasterId != new UserIdentification(expense.MasterId))
         {
             // Без прав на деньги расход нельзя переложить на другого мастера.
-            throw new NoAccessToProjectException(projectInfo, currentUserAccessor.UserIdentificationOrDefault?.Value, Permission.CanManageMoney);
+            throw NoMoneyAccess(projectInfo);
         }
 
-        var category = await categoryResolver.ResolveCategoryPath(expenseId.ProjectId, request.CategoryPath);
+        var category = await categoryResolver.ResolveCategoryPath(expenseId.ProjectId, request.CategoryPath, BudgetItemKind.Expense);
 
         var previousPlannedCost = BudgetItemCost.Planned(expense.PlannedQuantity, expense.PlannedPrice);
         var newPlannedCost = BudgetItemCost.Planned(request.PlannedQuantity, request.PlannedPrice);
@@ -83,16 +76,16 @@ internal class BudgetItemService(
                 BudgetItemCost.Actual(expense.ActualQuantity, expense.ActualPrice),
                 BudgetItemCost.Planned(request.ActualQuantity.Value, request.ActualPrice.Value));
 
-        expense.Name = request.Name;
-        expense.Description = new MarkdownDbValue(request.Description?.Value);
-        expense.MasterId = request.MasterId.Value;
-        expense.CategoryId = category.LeafId;
-        expense.CategoryPathIds = category.PathIds;
-        expense.PlannedQuantity = request.PlannedQuantity;
-        expense.PlannedPrice = request.PlannedPrice;
-        expense.ActualQuantity = request.ActualQuantity;
-        expense.ActualPrice = request.ActualPrice;
-        expense.OccurredAt = request.OccurredAt?.ToDateTime(TimeOnly.MinValue);
+        ApplyFields(expense, category, new BudgetItemFields(
+            request.MasterId,
+            request.Name,
+            request.CategoryPath,
+            request.PlannedQuantity,
+            request.PlannedPrice,
+            request.OccurredAt,
+            request.Description,
+            request.ActualQuantity,
+            request.ActualPrice));
         // Одобрение сохраняем, только если не вырос ни план, ни факт (правила #6180):
         // равенство допустимо, сброс — только при росте выше прежнего уровня или плана.
         var wasApproved = expense.State == BudgetItemState.Approved;
@@ -113,7 +106,7 @@ internal class BudgetItemService(
     public async Task SetExpenseActual(BudgetItemIdentification expenseId, ExpenseActualRequest request)
     {
         var projectInfo = await RequestMasterAccess(expenseId.ProjectId);
-        var expense = await LoadExpense(expenseId);
+        var expense = await LoadBudgetItem(expenseId, BudgetItemKind.Expense);
         RequestOwnExpenseAccess(projectInfo, expense);
 
         var plannedCost = BudgetItemCost.Planned(expense.PlannedQuantity, expense.PlannedPrice);
@@ -139,50 +132,132 @@ internal class BudgetItemService(
             expense.ActualPrice);
     }
 
-    /// <summary>Факт задаётся только парой «количество + цена»: оба поля или ни одного.</summary>
-    private static void ValidateActualPair(int? actualQuantity, decimal? actualPrice)
+    public async Task ApproveExpense(BudgetItemIdentification expenseId, MarkdownString? comment)
+        => await ChangeExpenseState(expenseId, BudgetItemState.Approved, comment);
+
+    public async Task RejectExpense(BudgetItemIdentification expenseId, MarkdownString? comment)
+        => await ChangeExpenseState(expenseId, BudgetItemState.Rejected, comment);
+
+    public async Task<BudgetItemIdentification> CreateIncome(ProjectIdentification projectId, CreateIncomeRequest request)
     {
-        if ((actualQuantity is null) != (actualPrice is null))
+        var projectInfo = await RequestMasterAccess(projectId);
+        _ = projectInfo.RequestMasterAccess(request.MasterId);
+        if (!HasMoneyAccess(projectInfo) && request.MasterId != currentUserAccessor.UserIdentification)
         {
-            throw new JoinValidationException("TODO[Localize]: факт расхода задаётся парой — укажите и количество, и цену, или ни одного из них");
+            // Без прав на деньги доход можно записать только на себя (ADR033 §4).
+            throw NoMoneyAccess(projectInfo);
         }
+        ValidateActualPair(request.ActualQuantity, request.ActualPrice);
+
+        // Доход согласования не проходит — сразу Approved (ADR033 §4).
+        var income = await AddBudgetItem(
+            projectInfo,
+            BudgetItemKind.Income,
+            BudgetItemState.Approved,
+            new BudgetItemFields(
+                request.MasterId,
+                request.Name,
+                request.CategoryPath,
+                request.PlannedQuantity,
+                request.PlannedPrice,
+                request.OccurredAt,
+                request.Description,
+                request.ActualQuantity,
+                request.ActualPrice));
+        logger.LogInformation(
+            "Создан доход {incomeId} в проекте {projectId}: {name}, мастер {masterId}",
+            income.BudgetItemId,
+            projectId.Value,
+            income.Name,
+            income.MasterId);
+        return new BudgetItemIdentification(projectId, income.BudgetItemId);
     }
 
-    /// <summary>Правило согласования факта: одобрение сохраняется, если факт не вырос — не выше
-    /// плана (равенство плану допустимо) или не выше прежнего факта. Сброс — только когда факт
-    /// вырос и оказался выше плана. Применяется только если факт реально изменился.</summary>
-    private static bool ActualChangeKeepsApproval(decimal plannedCost, decimal? previousActualCost, decimal newActualCost)
-        => newActualCost <= plannedCost || (previousActualCost is { } previous && newActualCost <= previous);
-
-    /// <summary>Мастер без <see cref="Permission.CanManageMoney"/> может править только свои
-    /// расходы (понёс сам) или созданные собой.</summary>
-    private void RequestOwnExpenseAccess(ProjectInfo projectInfo, BudgetItem expense)
+    public async Task EditIncome(BudgetItemIdentification incomeId, EditIncomeRequest request)
     {
-        if (projectInfo.HasMasterAccess(currentUserAccessor, Permission.CanManageMoney))
+        var projectInfo = await RequestMasterAccess(incomeId.ProjectId, Permission.CanManageMoney);
+        var income = await LoadBudgetItem(incomeId, BudgetItemKind.Income);
+        RequestNotDeleted(income);
+        _ = projectInfo.RequestMasterAccess(request.MasterId);
+        ValidateActualPair(request.ActualQuantity, request.ActualPrice);
+
+        var category = await categoryResolver.ResolveCategoryPath(incomeId.ProjectId, request.CategoryPath, BudgetItemKind.Income);
+
+        // Правил сброса одобрения у доходов нет — состояние не меняется (ADR033 §4).
+        ApplyFields(income, category, new BudgetItemFields(
+            request.MasterId,
+            request.Name,
+            request.CategoryPath,
+            request.PlannedQuantity,
+            request.PlannedPrice,
+            request.OccurredAt,
+            request.Description,
+            request.ActualQuantity,
+            request.ActualPrice));
+        EntityAudit.MarkChanged(income, DateTime.UtcNow, currentUserAccessor.UserId);
+        await unitOfWork.SaveChangesAsync();
+        logger.LogInformation(
+            "Изменён доход {incomeId} в проекте {projectId}: {name}",
+            income.BudgetItemId,
+            incomeId.ProjectId.Value,
+            income.Name);
+    }
+
+    public async Task SetIncomeActual(BudgetItemIdentification incomeId, IncomeActualRequest request)
+    {
+        var projectInfo = await RequestMasterAccess(incomeId.ProjectId);
+        var income = await LoadBudgetItem(incomeId, BudgetItemKind.Income);
+        if (!HasMoneyAccess(projectInfo))
         {
+            // Без прав на деньги — только мастер дохода и только пока факта нет: уже записанное
+            // меняет лишь финансовый администратор (ADR033 §4). Автор прав не получает.
+            var userId = currentUserAccessor.UserIdentificationOrDefault?.Value;
+            if (userId is null || income.MasterId != userId.Value || income.ActualQuantity is not null)
+            {
+                throw NoMoneyAccess(projectInfo);
+            }
+        }
+        RequestNotDeleted(income);
+
+        income.ActualQuantity = request.ActualQuantity;
+        income.ActualPrice = request.ActualPrice;
+        income.OccurredAt = request.OccurredAt.ToDateTime(TimeOnly.MinValue);
+        EntityAudit.MarkChanged(income, DateTime.UtcNow, currentUserAccessor.UserId);
+        await unitOfWork.SaveChangesAsync();
+        logger.LogInformation(
+            "Записан факт дохода {incomeId} в проекте {projectId}: {actualQuantity} шт. по {actualPrice}",
+            income.BudgetItemId,
+            incomeId.ProjectId.Value,
+            income.ActualQuantity,
+            income.ActualPrice);
+    }
+
+    public async Task DeleteIncome(BudgetItemIdentification incomeId)
+    {
+        _ = await RequestMasterAccess(incomeId.ProjectId, Permission.CanManageMoney);
+        var income = await LoadBudgetItem(incomeId, BudgetItemKind.Income);
+        if (income.State == BudgetItemState.Rejected)
+        {
+            // Уже удалён — повторное удаление ничего не меняет и истории не пишет.
             return;
         }
 
-        var userId = currentUserAccessor.UserIdentificationOrDefault?.Value;
-        if (userId is null || (expense.MasterId != userId.Value && expense.CreatedById != userId.Value))
-        {
-            throw new NoAccessToProjectException(projectInfo, userId, Permission.CanManageMoney);
-        }
+        SetStateWithHistory(income, BudgetItemState.Rejected, comment: null);
+        await unitOfWork.SaveChangesAsync();
+        logger.LogInformation(
+            "Доход {incomeId} в проекте {projectId} удалён пользователем {userId}",
+            income.BudgetItemId,
+            incomeId.ProjectId.Value,
+            currentUserAccessor.UserId);
     }
 
-    public async Task ApproveExpense(BudgetItemIdentification expenseId, MarkdownString? comment)
-        => await ChangeState(expenseId, BudgetItemState.Approved, comment);
-
-    public async Task RejectExpense(BudgetItemIdentification expenseId, MarkdownString? comment)
-        => await ChangeState(expenseId, BudgetItemState.Rejected, comment);
-
-    public async Task<IReadOnlyCollection<string>> LoadCategoryPathSuggestions(ProjectIdentification projectId)
+    public async Task<IReadOnlyCollection<string>> LoadCategoryPathSuggestions(ProjectIdentification projectId, BudgetItemKind kind)
     {
         _ = await RequestMasterAccess(projectId);
-        var allCategories = await budgetItemRepository.GetCategories(projectId);
+        var allCategories = await budgetItemRepository.GetCategories(projectId, kind);
         var categoriesById = allCategories.ToDictionary(c => c.CategoryId.BudgetCategoryId);
 
-        // Сначала категории с не отклонёнными расходами, потом все их предки; исключаем дубли
+        // Сначала категории с не отклонёнными статьями, потом все их предки; исключаем дубли
         // по id — категория может попасть и самостоятельно, и как родитель другой попавшей.
         var suitableCategoryIds = new HashSet<int>();
         foreach (var category in allCategories.Where(c => c.HasActiveDirectExpenses))
@@ -201,22 +276,102 @@ internal class BudgetItemService(
             .ToArray();
     }
 
-    private async Task ChangeState(BudgetItemIdentification expenseId, BudgetItemState state, MarkdownString? comment)
+    /// <summary>Общие поля формы статьи бюджета — у расхода и дохода одинаковые (ADR033).</summary>
+    private sealed record BudgetItemFields(
+        UserIdentification MasterId,
+        string Name,
+        string CategoryPath,
+        int PlannedQuantity,
+        decimal PlannedPrice,
+        DateOnly? OccurredAt,
+        MarkdownString? Description,
+        int? ActualQuantity,
+        decimal? ActualPrice);
+
+    private async Task<BudgetItem> AddBudgetItem(ProjectInfo projectInfo, BudgetItemKind kind, BudgetItemState state, BudgetItemFields fields)
+    {
+        var category = await categoryResolver.ResolveCategoryPath(projectInfo.ProjectId, fields.CategoryPath, kind);
+
+        var item = new BudgetItem
+        {
+            ProjectId = projectInfo.ProjectId.Value,
+            Kind = kind,
+            State = state,
+        };
+        ApplyFields(item, category, fields);
+        EntityAudit.MarkCreated(item, DateTime.UtcNow, currentUserAccessor.UserId);
+        _ = unitOfWork.GetDbSet<BudgetItem>().Add(item);
+        await unitOfWork.SaveChangesAsync();
+        return item;
+    }
+
+    private static void ApplyFields(BudgetItem item, ResolvedCategory category, BudgetItemFields fields)
+    {
+        item.Name = fields.Name;
+        item.Description = new MarkdownDbValue(fields.Description?.Value);
+        item.MasterId = fields.MasterId.Value;
+        item.CategoryId = category.LeafId;
+        item.CategoryPathIds = category.PathIds;
+        item.PlannedQuantity = fields.PlannedQuantity;
+        item.PlannedPrice = fields.PlannedPrice;
+        item.ActualQuantity = fields.ActualQuantity;
+        item.ActualPrice = fields.ActualPrice;
+        item.OccurredAt = fields.OccurredAt?.ToDateTime(TimeOnly.MinValue);
+    }
+
+    /// <summary>Факт задаётся только парой «количество + цена»: оба поля или ни одного.</summary>
+    private static void ValidateActualPair(int? actualQuantity, decimal? actualPrice)
+    {
+        if ((actualQuantity is null) != (actualPrice is null))
+        {
+            throw new JoinValidationException("TODO[Localize]: факт задаётся парой — укажите и количество, и цену, или ни одного из них");
+        }
+    }
+
+    /// <summary>Удалённый (<see cref="BudgetItemState.Rejected"/>) доход не правится и не получает факт:
+    /// восстановления нет, ошибочный доход вносят заново (ADR033 §4).</summary>
+    private static void RequestNotDeleted(BudgetItem income)
+    {
+        if (income.State == BudgetItemState.Rejected)
+        {
+            throw new JoinValidationException("TODO[Localize]: доход удалён, изменить его нельзя — внесите доход заново");
+        }
+    }
+
+    /// <summary>Правило согласования факта: одобрение сохраняется, если факт не вырос — не выше
+    /// плана (равенство плану допустимо) или не выше прежнего факта. Сброс — только когда факт
+    /// вырос и оказался выше плана. Применяется только если факт реально изменился.</summary>
+    private static bool ActualChangeKeepsApproval(decimal plannedCost, decimal? previousActualCost, decimal newActualCost)
+        => newActualCost <= plannedCost || (previousActualCost is { } previous && newActualCost <= previous);
+
+    /// <summary>Мастер без <see cref="Permission.CanManageMoney"/> может править только свои
+    /// расходы (понёс сам) или созданные собой.</summary>
+    private void RequestOwnExpenseAccess(ProjectInfo projectInfo, BudgetItem expense)
+    {
+        if (HasMoneyAccess(projectInfo))
+        {
+            return;
+        }
+
+        var userId = currentUserAccessor.UserIdentificationOrDefault?.Value;
+        if (userId is null || (expense.MasterId != userId.Value && expense.CreatedById != userId.Value))
+        {
+            throw NoMoneyAccess(projectInfo);
+        }
+    }
+
+    private bool HasMoneyAccess(ProjectInfo projectInfo)
+        => projectInfo.HasMasterAccess(currentUserAccessor, Permission.CanManageMoney);
+
+    private NoAccessToProjectException NoMoneyAccess(ProjectInfo projectInfo)
+        => new(projectInfo, currentUserAccessor.UserIdentificationOrDefault?.Value, Permission.CanManageMoney);
+
+    private async Task ChangeExpenseState(BudgetItemIdentification expenseId, BudgetItemState state, MarkdownString? comment)
     {
         _ = await RequestMasterAccess(expenseId.ProjectId, Permission.CanManageMoney);
-        var expense = await LoadExpense(expenseId);
-        var now = DateTime.UtcNow;
+        var expense = await LoadBudgetItem(expenseId, BudgetItemKind.Expense);
 
-        expense.State = state;
-        EntityAudit.MarkChanged(expense, now, currentUserAccessor.UserId);
-        _ = unitOfWork.GetDbSet<BudgetItemApproval>().Add(new BudgetItemApproval
-        {
-            BudgetItemId = expense.BudgetItemId,
-            State = state,
-            ApprovedById = currentUserAccessor.UserId,
-            Timestamp = now,
-            Comment = new MarkdownDbValue(comment?.Value),
-        });
+        SetStateWithHistory(expense, state, comment);
         await unitOfWork.SaveChangesAsync();
         logger.LogInformation(
             "Расход {expenseId} в проекте {projectId} переведён в состояние {state} пользователем {userId}",
@@ -226,6 +381,22 @@ internal class BudgetItemService(
             currentUserAccessor.UserId);
     }
 
+    /// <summary>Переводит статью в состояние и пишет запись истории <see cref="BudgetItemApproval"/>.</summary>
+    private void SetStateWithHistory(BudgetItem item, BudgetItemState state, MarkdownString? comment)
+    {
+        var now = DateTime.UtcNow;
+        item.State = state;
+        EntityAudit.MarkChanged(item, now, currentUserAccessor.UserId);
+        _ = unitOfWork.GetDbSet<BudgetItemApproval>().Add(new BudgetItemApproval
+        {
+            BudgetItemId = item.BudgetItemId,
+            State = state,
+            ApprovedById = currentUserAccessor.UserId,
+            Timestamp = now,
+            Comment = new MarkdownDbValue(comment?.Value),
+        });
+    }
+
     private async Task<ProjectInfo> RequestMasterAccess(ProjectIdentification projectId, Permission permission = Permission.None)
     {
         var projectInfo = await metadataRepository.GetProjectMetadata(projectId);
@@ -233,10 +404,14 @@ internal class BudgetItemService(
         return projectInfo;
     }
 
-    private async Task<BudgetItem> LoadExpense(BudgetItemIdentification expenseId)
+    /// <summary>Загружает статью и проверяет её вид (ADR033 §2): статья другого вида для операции
+    /// не существует — иначе доход, переданный в операцию расхода, ушёл бы по правилам сброса в Proposed.</summary>
+    private async Task<BudgetItem> LoadBudgetItem(BudgetItemIdentification itemId, BudgetItemKind kind)
     {
-        var expense = await unitOfWork.GetDbSet<BudgetItem>()
-            .SingleOrDefaultAsync(e => e.BudgetItemId == expenseId.BudgetItemId && e.ProjectId == expenseId.ProjectId.Value);
-        return expense ?? throw new JoinRpgEntityNotFoundException([expenseId.BudgetItemId], nameof(BudgetItem));
+        var item = await unitOfWork.GetDbSet<BudgetItem>()
+            .SingleOrDefaultAsync(e => e.BudgetItemId == itemId.BudgetItemId && e.ProjectId == itemId.ProjectId.Value);
+        return item is not null && item.Kind == kind
+            ? item
+            : throw new JoinRpgEntityNotFoundException([itemId.BudgetItemId], nameof(BudgetItem));
     }
 }
