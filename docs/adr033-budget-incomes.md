@@ -65,6 +65,9 @@ EF6 `RenameTable`/`RenameColumn` переименовывают только п�
 
 UI-слой расходов (`ExpensesController`, `ExpensesPage`, `ExpensesGrid` и т. п.) переименованием не
 затрагивается: компоненты, которые станут общими для двух видов, обобщаются в PR с UI доходов.
+В PR 3 общие компоненты стали `BudgetItemsGrid`, `BudgetItemEditDialog`, `BudgetItemViewModel`
+(папка `JoinRpg.Web.Finances/BudgetItems`) с параметром вида; только у расходов остались статусы,
+бейдж согласования и сводная таблица.
 
 ### 2. Вид статьи — граница, а не фильтр по желанию
 

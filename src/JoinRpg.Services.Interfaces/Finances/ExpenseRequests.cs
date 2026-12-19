@@ -32,9 +32,8 @@ public record EditExpenseRequest(
     int? ActualQuantity = null,
     decimal? ActualPrice = null);
 
-/// <param name="OccurredAt">Дата траты. Запись приходит телом webapi расходов как есть, поэтому в JSON
-/// поле по-прежнему называется <c>spentAt</c> — как в клиентском <c>ExpenseActualDto</c>.</param>
+/// <param name="OccurredAt">Дата траты</param>
 public record ExpenseActualRequest(
     int ActualQuantity,
     decimal ActualPrice,
-    [property: System.Text.Json.Serialization.JsonPropertyName("spentAt")] DateOnly OccurredAt);
+    DateOnly OccurredAt);

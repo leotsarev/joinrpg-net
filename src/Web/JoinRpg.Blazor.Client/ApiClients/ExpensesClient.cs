@@ -1,17 +1,18 @@
 using JoinRpg.DomainTypes.Finances;
+using JoinRpg.Web.Finances.BudgetItems;
 using JoinRpg.Web.Finances.Expenses;
 
 namespace JoinRpg.Blazor.Client.ApiClients;
 
 public class ExpensesClient(HttpClient httpClient, CsrfTokenProvider csrfTokenProvider) : IExpensesClient
 {
-    public async Task<IReadOnlyList<ExpenseViewModel>> GetExpenses(ProjectIdentification projectId)
+    public async Task<IReadOnlyList<BudgetItemViewModel>> GetExpenses(ProjectIdentification projectId)
         => await (await httpClient.GetAsync($"webapi/{projectId.Value}/expenses/list"))
-            .ReadFromJsonOrThrowProblem<IReadOnlyList<ExpenseViewModel>>();
+            .ReadFromJsonOrThrowProblem<IReadOnlyList<BudgetItemViewModel>>();
 
-    public async Task<IReadOnlyList<ExpenseViewModel>> GetMyExpenses(ProjectIdentification projectId)
+    public async Task<IReadOnlyList<BudgetItemViewModel>> GetMyExpenses(ProjectIdentification projectId)
         => await (await httpClient.GetAsync($"webapi/{projectId.Value}/expenses/my"))
-            .ReadFromJsonOrThrowProblem<IReadOnlyList<ExpenseViewModel>>();
+            .ReadFromJsonOrThrowProblem<IReadOnlyList<BudgetItemViewModel>>();
 
     public async Task<IReadOnlyCollection<BudgetCategoryInfo>> GetCategories(ProjectIdentification projectId)
         => await (await httpClient.GetAsync($"webapi/{projectId.Value}/expense-categories"))
@@ -29,13 +30,13 @@ public class ExpensesClient(HttpClient httpClient, CsrfTokenProvider csrfTokenPr
         => await (await httpClient.GetAsync($"webapi/{projectId.Value}/expenses/currentuser"))
             .ReadFromJsonOrThrowProblem<UserIdentification>();
 
-    public async Task<BudgetItemIdentification> CreateExpense(ProjectIdentification projectId, ExpenseEditViewModel model)
+    public async Task<BudgetItemIdentification> CreateExpense(ProjectIdentification projectId, BudgetItemEditViewModel model)
         => await Post(
             $"webapi/{projectId.Value}/expenses/create",
             model,
             response => response.ReadFromJsonOrThrowProblem<BudgetItemIdentification>());
 
-    public async Task EditExpense(BudgetItemIdentification expenseId, ExpenseEditViewModel model)
+    public async Task EditExpense(BudgetItemIdentification expenseId, BudgetItemEditViewModel model)
         => await Post($"webapi/{expenseId.ProjectId.Value}/expenses/edit?expenseId={expenseId.BudgetItemId}", model, EnsureSuccess);
 
     public async Task SetExpenseActual(BudgetItemIdentification expenseId, ExpenseActualDto model)

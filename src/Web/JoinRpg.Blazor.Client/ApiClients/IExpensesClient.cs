@@ -1,4 +1,5 @@
 using JoinRpg.DomainTypes.Finances;
+using JoinRpg.Web.Finances.BudgetItems;
 using JoinRpg.Web.Finances.Expenses;
 
 namespace JoinRpg.Blazor.Client.ApiClients;
@@ -9,9 +10,9 @@ namespace JoinRpg.Blazor.Client.ApiClients;
 /// </summary>
 public interface IExpensesClient
 {
-    Task<IReadOnlyList<ExpenseViewModel>> GetExpenses(ProjectIdentification projectId);
+    Task<IReadOnlyList<BudgetItemViewModel>> GetExpenses(ProjectIdentification projectId);
 
-    Task<IReadOnlyList<ExpenseViewModel>> GetMyExpenses(ProjectIdentification projectId);
+    Task<IReadOnlyList<BudgetItemViewModel>> GetMyExpenses(ProjectIdentification projectId);
 
     Task<IReadOnlyCollection<BudgetCategoryInfo>> GetCategories(ProjectIdentification projectId);
 
@@ -24,9 +25,9 @@ public interface IExpensesClient
     /// <summary>Текущий пользователь — мастер по умолчанию в форме нового расхода.</summary>
     Task<UserIdentification> GetCurrentUser(ProjectIdentification projectId);
 
-    Task<BudgetItemIdentification> CreateExpense(ProjectIdentification projectId, ExpenseEditViewModel model);
+    Task<BudgetItemIdentification> CreateExpense(ProjectIdentification projectId, BudgetItemEditViewModel model);
 
-    Task EditExpense(BudgetItemIdentification expenseId, ExpenseEditViewModel model);
+    Task EditExpense(BudgetItemIdentification expenseId, BudgetItemEditViewModel model);
 
     Task SetExpenseActual(BudgetItemIdentification expenseId, ExpenseActualDto model);
 
@@ -34,7 +35,3 @@ public interface IExpensesClient
 
     Task RejectExpense(BudgetItemIdentification expenseId, string? comment);
 }
-
-/// <summary>Фактическая трата по расходу; JSON-имена полей совпадают с сервисным <c>ExpenseActualRequest</c>
-/// (там дата — <c>OccurredAt</c> с JSON-именем <c>spentAt</c>).</summary>
-public sealed record ExpenseActualDto(int ActualQuantity, decimal ActualPrice, DateOnly SpentAt);

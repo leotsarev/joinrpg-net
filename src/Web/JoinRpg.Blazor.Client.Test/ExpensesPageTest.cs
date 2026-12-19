@@ -5,6 +5,7 @@ using JoinRpg.Common.PrimitiveTypes;
 using JoinRpg.Common.PrimitiveTypes.Users;
 using JoinRpg.Common.WebComponents;
 using JoinRpg.DomainTypes.Finances;
+using JoinRpg.Web.Finances.BudgetItems;
 using JoinRpg.Web.Finances.Expenses;
 using JoinRpg.Web.ProjectCommon;
 using Microsoft.AspNetCore.Components;
@@ -20,7 +21,7 @@ public class ExpensesPageTest : BunitContext
 {
     private static readonly ProjectIdentification ProjectId = new(1);
 
-    private static readonly ExpenseViewModel Expense = new(
+    private static readonly BudgetItemViewModel Expense = new(
         new BudgetItemIdentification(ProjectId, 1),
         "Аренда зала",
         "Аренда базы\\Жилые корпуса",
@@ -28,8 +29,8 @@ public class ExpensesPageTest : BunitContext
         PlannedPrice: 1500,
         ActualQuantity: null,
         ActualPrice: null,
-        SpentAt: null,
-        State: ExpenseStateView.Proposed,
+        OccurredAt: null,
+        State: BudgetItemStateView.Proposed,
         MasterName: "Иван Мастеров",
         CreatedByName: "Иван Мастеров");
 
@@ -53,14 +54,14 @@ public class ExpensesPageTest : BunitContext
     }
 
     [Fact]
-    public void NewExpenseFormDefaultsSpentAtToToday()
+    public void NewExpenseFormDefaultsOccurredAtToToday()
     {
         var cut = Render<ExpensesPage>(p => p.Add(x => x.ProjectId, ProjectId));
 
         ClickButton(cut, "Новый расход");
 
         var today = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-        cut.Find("dialog input[name=SpentAt]").GetAttribute("value").ShouldBe(today);
+        cut.Find("dialog input[name=OccurredAt]").GetAttribute("value").ShouldBe(today);
     }
 
     [Fact]
@@ -73,7 +74,7 @@ public class ExpensesPageTest : BunitContext
 
         // Диалог создания открылся без клика: дата предзаполнена, а не пустая
         var today = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-        cut.WaitForAssertion(() => cut.Find("dialog input[name=SpentAt]").GetAttribute("value").ShouldBe(today));
+        cut.WaitForAssertion(() => cut.Find("dialog input[name=OccurredAt]").GetAttribute("value").ShouldBe(today));
 
         await CancelDialogAsync(cut);
 
@@ -94,7 +95,7 @@ public class ExpensesPageTest : BunitContext
         var cut = Render<ExpensesPage>(p => p.Add(x => x.ProjectId, ProjectId));
 
         var today = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-        cut.WaitForAssertion(() => cut.Find("dialog input[name=SpentAt]").GetAttribute("value").ShouldBe(today));
+        cut.WaitForAssertion(() => cut.Find("dialog input[name=OccurredAt]").GetAttribute("value").ShouldBe(today));
 
         await CancelDialogAsync(cut);
         JSInterop.VerifyInvoke("history.replaceState");
@@ -147,24 +148,24 @@ public class ExpensesPageTest : BunitContext
     }
 
     [Fact]
-    public void NewExpenseFormDefaultsSpentAtToLatestExpenseDate()
+    public void NewExpenseFormDefaultsOccurredAtToLatestExpenseDate()
     {
         expensesClient.Expenses =
         [
-            Expense with { SpentAt = new DateOnly(2026, 10, 1) },
-            Expense with { ExpenseId = new BudgetItemIdentification(ProjectId, 2), Name = "Свежий расход", SpentAt = new DateOnly(2026, 11, 5) },
-            Expense with { ExpenseId = new BudgetItemIdentification(ProjectId, 3), Name = "Расход без даты", SpentAt = null },
+            Expense with { OccurredAt = new DateOnly(2026, 10, 1) },
+            Expense with { BudgetItemId = new BudgetItemIdentification(ProjectId, 2), Name = "Свежий расход", OccurredAt = new DateOnly(2026, 11, 5) },
+            Expense with { BudgetItemId = new BudgetItemIdentification(ProjectId, 3), Name = "Расход без даты", OccurredAt = null },
         ];
         var cut = Render<ExpensesPage>(p => p.Add(x => x.ProjectId, ProjectId));
 
         ClickButton(cut, "Новый расход");
 
-        // Дата по умолчанию — максимальный SpentAt среди расходов (расходы без даты пропускаются)
-        cut.Find("dialog input[name=SpentAt]").GetAttribute("value").ShouldBe("2026-11-05");
+        // Дата по умолчанию — максимальный OccurredAt среди расходов (расходы без даты пропускаются)
+        cut.Find("dialog input[name=OccurredAt]").GetAttribute("value").ShouldBe("2026-11-05");
     }
 
     [Fact]
-    public void NewExpenseFormOnEmptyProjectDefaultsSpentAtToToday()
+    public void NewExpenseFormOnEmptyProjectDefaultsOccurredAtToToday()
     {
         expensesClient.Expenses = [];
         var cut = Render<ExpensesPage>(p => p.Add(x => x.ProjectId, ProjectId));
@@ -174,7 +175,7 @@ public class ExpensesPageTest : BunitContext
 
         DialogCaption(cut).ShouldBe("Новый расход"); // диалог открылся
         var today = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-        cut.Find("dialog input[name=SpentAt]").GetAttribute("value").ShouldBe(today);
+        cut.Find("dialog input[name=OccurredAt]").GetAttribute("value").ShouldBe(today);
     }
 
     [Fact]
@@ -185,11 +186,11 @@ public class ExpensesPageTest : BunitContext
             Expense, // факта нет
             Expense with
             {
-                ExpenseId = new BudgetItemIdentification(ProjectId, 2),
+                BudgetItemId = new BudgetItemIdentification(ProjectId, 2),
                 Name = "Расход с фактом",
                 ActualQuantity = 1,
                 ActualPrice = 500,
-                SpentAt = new DateOnly(2026, 11, 1),
+                OccurredAt = new DateOnly(2026, 11, 1),
             },
         ];
         var cut = Render<ExpensesPage>(p => p.Add(x => x.ProjectId, ProjectId));
@@ -232,7 +233,7 @@ public class ExpensesPageTest : BunitContext
     [Fact]
     public void DeclineApprovedButtonVisibleOnlyForMoneyMaster()
     {
-        expensesClient.Expenses = [Expense with { State = ExpenseStateView.Approved }];
+        expensesClient.Expenses = [Expense with { State = BudgetItemStateView.Approved }];
 
         var playerCut = Render<ExpensesPage>(p => p.Add(x => x.ProjectId, ProjectId));
         var playerRow = playerCut.FindAll("tr").Single(row => row.TextContent.Contains("Аренда зала"));
@@ -249,7 +250,7 @@ public class ExpensesPageTest : BunitContext
     public async Task DeclineApprovedExpenseCancelLeavesExpenseUntouched()
     {
         expensesClient.CanManageMoneyResult = true;
-        expensesClient.Expenses = [Expense with { State = ExpenseStateView.Approved }];
+        expensesClient.Expenses = [Expense with { State = BudgetItemStateView.Approved }];
         var cut = Render<ExpensesPage>(p => p.Add(x => x.ProjectId, ProjectId));
 
         var row = cut.FindAll("tr").Single(row => row.TextContent.Contains("Аренда зала"));
@@ -272,8 +273,8 @@ public class ExpensesPageTest : BunitContext
         expensesClient.CanManageMoneyResult = true;
         expensesClient.Expenses =
         [
-            Expense with { State = ExpenseStateView.Approved },
-            Expense with { ExpenseId = new BudgetItemIdentification(ProjectId, 2), Name = "Свежий расход", State = ExpenseStateView.Approved },
+            Expense with { State = BudgetItemStateView.Approved },
+            Expense with { BudgetItemId = new BudgetItemIdentification(ProjectId, 2), Name = "Свежий расход", State = BudgetItemStateView.Approved },
         ];
         var cut = Render<ExpensesPage>(p => p.Add(x => x.ProjectId, ProjectId));
 
@@ -284,7 +285,7 @@ public class ExpensesPageTest : BunitContext
             .Single(button => button.Closest("dialog") is null && button.TextContent.Trim() == "Отклонить")
             .Click();
 
-        // ExpenseEditDialog всегда присутствует в разметке, а подтверждение — у каждой
+        // BudgetItemEditDialog всегда присутствует в разметке, а подтверждение — у каждой
         // кнопки «Отклонить»: ищем диалог по полному тексту сообщения
         var confirmDialog = cut.FindAll("dialog").Single(dialog => dialog.TextContent.Contains("Отклонить расход «Аренда зала»?"));
 
@@ -292,7 +293,7 @@ public class ExpensesPageTest : BunitContext
         await confirmButton.ClickAsync(new Microsoft.AspNetCore.Components.Web.MouseEventArgs());
         await confirmDialog.TriggerEventAsync("onclose", EventArgs.Empty);
 
-        cut.WaitForAssertion(() => expensesClient.Rejected.ShouldBe(Expense.ExpenseId));
+        cut.WaitForAssertion(() => expensesClient.Rejected.ShouldBe(Expense.BudgetItemId));
     }
 
     [Fact]
@@ -494,10 +495,10 @@ public class ExpensesPageTest : BunitContext
     private static AngleSharp.Dom.IElement FindEditButton(IRenderedComponent<ExpensesPage> cut)
         => cut.FindAll("button").Single(button => button.TextContent.Trim() == "Изменить");
 
-    private sealed class FakeExpensesClient(ExpenseViewModel[] expenses) : IExpensesClient
+    private sealed class FakeExpensesClient(BudgetItemViewModel[] expenses) : IExpensesClient
     {
         /// <summary>Все расходы проекта; по умолчанию — из конструктора.</summary>
-        public ExpenseViewModel[] Expenses { get; set; } = expenses;
+        public BudgetItemViewModel[] Expenses { get; set; } = expenses;
 
         /// <summary>Имитировать живую сеть: методы загрузки завершаются через yield,
         /// поэтому OnInitializedAsync страницы не успевает завершиться внутри первого рендера.</summary>
@@ -513,19 +514,19 @@ public class ExpensesPageTest : BunitContext
         }
 
         /// <summary>Расходы текущего пользователя; null — совпадают с <c>Expenses</c>.</summary>
-        public ExpenseViewModel[]? MyExpenses { get; set; }
+        public BudgetItemViewModel[]? MyExpenses { get; set; }
 
         /// <summary>Текущий пользователь — предзаполнение мастера в форме создания.</summary>
         public UserIdentification CurrentUser { get; set; } = new(1);
 
         /// <summary>Модель последнего вызова <c>CreateExpense</c>.</summary>
-        public ExpenseEditViewModel? Created { get; private set; }
+        public BudgetItemEditViewModel? Created { get; private set; }
 
-        public Task<IReadOnlyList<ExpenseViewModel>> GetExpenses(ProjectIdentification projectId)
-            => WithOptionalYield(AsyncLoad, () => (IReadOnlyList<ExpenseViewModel>)Expenses);
+        public Task<IReadOnlyList<BudgetItemViewModel>> GetExpenses(ProjectIdentification projectId)
+            => WithOptionalYield(AsyncLoad, () => (IReadOnlyList<BudgetItemViewModel>)Expenses);
 
-        public Task<IReadOnlyList<ExpenseViewModel>> GetMyExpenses(ProjectIdentification projectId)
-            => WithOptionalYield(AsyncLoad, () => (IReadOnlyList<ExpenseViewModel>)(MyExpenses ?? Expenses));
+        public Task<IReadOnlyList<BudgetItemViewModel>> GetMyExpenses(ProjectIdentification projectId)
+            => WithOptionalYield(AsyncLoad, () => (IReadOnlyList<BudgetItemViewModel>)(MyExpenses ?? Expenses));
 
         public Task<IReadOnlyCollection<BudgetCategoryInfo>> GetCategories(ProjectIdentification projectId)
             => WithOptionalYield(AsyncLoad, () => (IReadOnlyCollection<BudgetCategoryInfo>)[]);
@@ -544,7 +545,7 @@ public class ExpensesPageTest : BunitContext
         /// <summary>Исключение, которое бросит <c>CreateExpense</c>; null — сохранение успешно.</summary>
         public ServerProblemException? CreateFailure { get; set; }
 
-        public Task<BudgetItemIdentification> CreateExpense(ProjectIdentification projectId, ExpenseEditViewModel model)
+        public Task<BudgetItemIdentification> CreateExpense(ProjectIdentification projectId, BudgetItemEditViewModel model)
         {
             if (CreateFailure is { } failure)
             {
@@ -555,9 +556,9 @@ public class ExpensesPageTest : BunitContext
         }
 
         /// <summary>Модель последнего вызова <c>EditExpense</c>.</summary>
-        public ExpenseEditViewModel? Edited { get; private set; }
+        public BudgetItemEditViewModel? Edited { get; private set; }
 
-        public Task EditExpense(BudgetItemIdentification expenseId, ExpenseEditViewModel model)
+        public Task EditExpense(BudgetItemIdentification expenseId, BudgetItemEditViewModel model)
         {
             Edited = model;
             return Task.CompletedTask;

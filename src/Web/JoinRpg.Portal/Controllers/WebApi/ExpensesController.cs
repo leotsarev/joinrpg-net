@@ -6,9 +6,11 @@ using JoinRpg.Interfaces;
 using JoinRpg.Portal.Helpers;
 using JoinRpg.Portal.Infrastructure.Authorization;
 using JoinRpg.Services.Interfaces;
+using JoinRpg.Web.Finances.BudgetItems;
 using JoinRpg.Web.Finances.Expenses;
 using JoinRpg.Web.Models.Exporters;
 using Microsoft.AspNetCore.Mvc;
+using static JoinRpg.Portal.Controllers.WebApi.BudgetItemWebMapping;
 
 namespace JoinRpg.Portal.Controllers.WebApi;
 
@@ -29,14 +31,14 @@ public class ExpensesController(
     IUriService uriService) : ControllerBase
 {
     [HttpGet]
-    public async Task<ActionResult<IReadOnlyList<ExpenseViewModel>>> List(ProjectIdentification projectId)
+    public async Task<ActionResult<IReadOnlyList<BudgetItemViewModel>>> List(ProjectIdentification projectId)
     {
         var projectInfo = await projectMetadataRepository.GetProjectMetadata(projectId);
         return Ok(ToDtos(projectInfo, await expenseRepository.GetBudgetItems(projectId, BudgetItemKind.Expense)));
     }
 
     [HttpGet]
-    public async Task<ActionResult<IReadOnlyList<ExpenseViewModel>>> My(ProjectIdentification projectId)
+    public async Task<ActionResult<IReadOnlyList<BudgetItemViewModel>>> My(ProjectIdentification projectId)
     {
         var projectInfo = await projectMetadataRepository.GetProjectMetadata(projectId);
         return Ok(ToDtos(projectInfo, await expenseRepository.GetBudgetItemsByMaster(projectId, currentUserAccessor.UserIdentification, BudgetItemKind.Expense)));
@@ -70,7 +72,7 @@ public class ExpensesController(
         var masterNames = MasterNames(projectInfo);
         var items = expenses.Select(expense => new ExpenseExportItem(
             expense.BudgetItemId.BudgetItemId,
-            string.Join("\\", expense.CategoryPath.Select(segment => segment.Name)),
+            CategoryPathText(expense),
             expense.Name,
             masterNames[expense.MasterId],
             expense.PlannedQuantity,
@@ -85,7 +87,7 @@ public class ExpensesController(
     }
 
     [HttpPost]
-    public async Task<ActionResult<BudgetItemIdentification>> Create(ProjectIdentification projectId, ExpenseEditViewModel model)
+    public async Task<ActionResult<BudgetItemIdentification>> Create(ProjectIdentification projectId, BudgetItemEditViewModel model)
     {
         var id = await expenseService.CreateExpense(projectId, new CreateExpenseRequest(
             model.MasterId!,
@@ -93,7 +95,7 @@ public class ExpensesController(
             model.CategoryPath,
             model.PlannedQuantity!.Value,
             model.PlannedPrice!.Value,
-            model.SpentAt,
+            model.OccurredAt,
             ToMarkdown(model.Description),
             model.ActualQuantity,
             model.ActualPrice));
@@ -109,7 +111,7 @@ public class ExpensesController(
     // expenseId биндится типизированным: голое число смёрживается биндером с projectId маршрута
     // и проверяется на совпадение проекта (ProjectEntityIdModelBinder).
     [HttpPost]
-    public async Task<ActionResult> Edit(ProjectIdentification projectId, [FromQuery] BudgetItemIdentification expenseId, ExpenseEditViewModel model)
+    public async Task<ActionResult> Edit(ProjectIdentification projectId, [FromQuery] BudgetItemIdentification expenseId, BudgetItemEditViewModel model)
     {
         var approvalReset = await expenseService.EditExpense(expenseId, new EditExpenseRequest(
             model.MasterId!,
@@ -117,7 +119,7 @@ public class ExpensesController(
             model.CategoryPath,
             model.PlannedQuantity!.Value,
             model.PlannedPrice!.Value,
-            model.SpentAt,
+            model.OccurredAt,
             ToMarkdown(model.Description),
             model.ActualQuantity,
             model.ActualPrice));
@@ -135,9 +137,9 @@ public class ExpensesController(
     }
 
     [HttpPost]
-    public async Task<ActionResult> SetActual(ProjectIdentification projectId, [FromQuery] BudgetItemIdentification expenseId, ExpenseActualRequest model)
+    public async Task<ActionResult> SetActual(ProjectIdentification projectId, [FromQuery] BudgetItemIdentification expenseId, ExpenseActualDto model)
     {
-        await expenseService.SetExpenseActual(expenseId, model);
+        await expenseService.SetExpenseActual(expenseId, new ExpenseActualRequest(model.ActualQuantity, model.ActualPrice, model.SpentAt));
         return Ok();
     }
 
@@ -155,37 +157,6 @@ public class ExpensesController(
     {
         await expenseService.RejectExpense(expenseId, ToMarkdown(comment?.Comment));
         return Ok();
-    }
-
-    private static MarkdownString? ToMarkdown(string? markdown)
-        => string.IsNullOrWhiteSpace(markdown) ? null : new MarkdownString(markdown);
-
-    private static ExpenseViewModel ToDto(BudgetItemInfo expense, Dictionary<UserIdentification, string> masterNames)
-        => new(
-            expense.BudgetItemId,
-            expense.Name,
-            string.Join("\\", expense.CategoryPath.Select(segment => segment.Name)),
-            expense.PlannedQuantity,
-            expense.PlannedPrice,
-            expense.ActualQuantity,
-            expense.ActualPrice,
-            expense.OccurredAt,
-            expense.State.ToView(),
-            masterNames[expense.MasterId],
-            masterNames[expense.CreatedById],
-            expense.Description?.Value,
-            expense.MasterId);
-
-    private static Dictionary<UserIdentification, string> MasterNames(ProjectInfo projectInfo)
-        // Имена — из метаданных проекта: UserInfoHeader есть у каждого мастера, включая бывших.
-        => projectInfo.Masters
-            .Concat(projectInfo.FormerMasters)
-            .ToDictionary(master => master.UserId, master => master.UserInfo.DisplayName.DisplayName);
-
-    private static ExpenseViewModel[] ToDtos(ProjectInfo projectInfo, IReadOnlyCollection<BudgetItemInfo> expenses)
-    {
-        var masterNames = MasterNames(projectInfo);
-        return expenses.Select(expense => ToDto(expense, masterNames)).ToArray();
     }
 }
 
