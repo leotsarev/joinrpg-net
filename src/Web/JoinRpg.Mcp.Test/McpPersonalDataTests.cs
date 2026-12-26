@@ -27,6 +27,7 @@ public class McpPersonalDataTests
     [Theory]
     [InlineData(nameof(CharacterMcpTools.GetCharacters))]
     [InlineData(nameof(CharacterMcpTools.CreateCharacter))]
+    [InlineData(nameof(CharacterMcpTools.UpdateCharacterFields))]
     public void Character_ReturnsOnlyAllowedFields(string methodName)
     {
         var method = typeof(CharacterMcpTools).GetMethod(methodName).ShouldNotBeNull();
@@ -331,6 +332,9 @@ public class McpPersonalDataTests
             => throw new NotSupportedException();
 
         public Task<CharacterHeader> CreateCharacter(ProjectIdentification projectId, CreateCharacterRequest request)
+            => throw new NotSupportedException();
+
+        public Task<IReadOnlyCollection<int>> GetUnavailableFieldIds(CharacterIdentification characterId)
             => throw new NotSupportedException();
 
         public Task SetCharacterFields(CharacterIdentification characterId, Dictionary<int, JsonElement> fieldValues)

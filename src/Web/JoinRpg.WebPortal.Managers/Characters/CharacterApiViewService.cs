@@ -148,6 +148,19 @@ internal class CharacterApiViewService(
         return BuildCharacterHeader(projectId, character.Id.CharacterId, character.UpdatedAt, character.IsActive);
     }
 
+    public async Task<IReadOnlyCollection<int>> GetUnavailableFieldIds(CharacterIdentification characterId)
+    {
+        var projectInfo = await projectMetadataRepository.GetProjectMetadata(characterId.ProjectId);
+        _ = projectInfo.RequestMasterAccess(currentUserAccessor);
+
+        var character = await characterInfoRepository.GetCharacterInfo(characterId);
+        // То же условие, что у формы персонажа на сайте (CustomFieldsViewModel).
+        return [.. character.GetFieldLayers(AccessArgumentsFactory.Create(character, currentUserAccessor))
+            .GetAllFieldsForEdit()
+            .Where(f => !f.HasEditableValue && !f.Field.IsAvailableForTarget(character))
+            .Select(f => f.Field.Id.ProjectFieldId)];
+    }
+
     public async Task SetCharacterFields(CharacterIdentification characterId, Dictionary<int, JsonElement> fieldValues)
     {
         var projectInfo = await projectMetadataRepository.GetProjectMetadata(characterId.ProjectId);

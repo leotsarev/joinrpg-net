@@ -145,11 +145,14 @@ public class CreateCharacterMcpToolTests
         public Task<IReadOnlyCollection<CharacterInfo>> ListCharactersByGroup(CharacterGroupIdentification groupId)
             => throw new NotSupportedException();
 
+        public Task<IReadOnlyCollection<int>> GetUnavailableFieldIds(CharacterIdentification characterId)
+            => throw new NotSupportedException();
+
         public Task SetCharacterFields(CharacterIdentification characterId, Dictionary<int, JsonElement> fieldValues)
             => throw new NotSupportedException();
     }
 
-    private sealed class NoSearch : ISearchApiViewService
+    internal sealed class NoSearch : ISearchApiViewService
     {
         public Task<IReadOnlyCollection<CharacterSearchResult>> SearchCharacters(ProjectIdentification projectId, string query)
             => throw new NotSupportedException();

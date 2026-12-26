@@ -21,5 +21,11 @@ public interface ICharacterApiViewService
 
     Task<CharacterHeader> CreateCharacter(ProjectIdentification projectId, CreateCharacterRequest request);
 
+    /// <summary>
+    /// Id пустых полей, которых у персонажа быть не должно: удалённых, недоступных его типу или группам. На сайте их нет
+    /// в форме, а <see cref="SetCharacterFields"/> записал бы их молча. Заполненные поля сюда не входят: их можно менять.
+    /// </summary>
+    Task<IReadOnlyCollection<int>> GetUnavailableFieldIds(CharacterIdentification characterId);
+
     Task SetCharacterFields(CharacterIdentification characterId, Dictionary<int, JsonElement> fieldValues);
 }

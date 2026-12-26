@@ -51,6 +51,9 @@ public class McpToolSchemaTests : IAsyncLifetime
     [InlineData("add_comment", "isVisibleToPlayer", "boolean")]
     [InlineData("create_character", "projectId", "integer")]
     [InlineData("create_character", "fields", "array")]
+    [InlineData("update_character_fields", "projectId", "integer")]
+    [InlineData("update_character_fields", "characterId", "integer")]
+    [InlineData("update_character_fields", "fields", "array")]
     public void Parameter_IsPublishedRequiredAndTyped(string toolName, string parameter, string expectedType)
     {
         var schema = SchemaOf(toolName);

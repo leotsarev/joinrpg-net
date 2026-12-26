@@ -82,6 +82,32 @@ public class CharacterApiViewServiceTests
     }
 
     [Fact]
+    public async Task GetUnavailableFieldIds_NonMaster_ThrowsBeforeLoadingCharacter()
+        => await Should.ThrowAsync<NoAccessToProjectException>(
+            () => CreateService(userId: 12345).GetUnavailableFieldIds(
+                new CharacterIdentification(Mock.ProjectInfo.ProjectId, Mock.Character.CharacterId)));
+
+    [Fact]
+    public async Task GetUnavailableFieldIds_ReturnsOnlyFieldsOfForeignGroups()
+    {
+        var common = Mock.CreateField("Общее");
+        var foreign = Mock.CreateConditionalField(Mock.CreateCharacterGroup());
+        var service = new CharacterApiViewService(
+            new FakeCharacterRepository(Mock),
+            new FakeCharacterInfoRepository(Mock),
+            new FakeClaimInfoRepository(Mock),
+            new ThrowingCharacterService(),
+            new FakeProjectMetadataRepository(Mock),
+            new FakeCurrentUserAccessor(Mock.Master.UserId));
+
+        var ids = await service.GetUnavailableFieldIds(
+            new CharacterIdentification(Mock.ProjectInfo.ProjectId, Mock.Character.CharacterId));
+
+        ids.ShouldContain(foreign.Id.ProjectFieldId);
+        ids.ShouldNotContain(common.Id.ProjectFieldId);
+    }
+
+    [Fact]
     public async Task GetCharactersByIds_ReturnsClaimsInAllStatuses()
     {
         var approved = Mock.CreateApprovedClaim(Mock.Character, Mock.Player);

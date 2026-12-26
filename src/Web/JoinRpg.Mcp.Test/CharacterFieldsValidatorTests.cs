@@ -3,7 +3,7 @@ using ModelContextProtocol;
 
 namespace JoinRpg.Mcp.Test;
 
-public class CreateCharacterFieldsTests
+public class CharacterFieldsValidatorTests
 {
     private const int NameField = 1;
     private const int ClaimField = 2;
@@ -48,12 +48,12 @@ public class CreateCharacterFieldsTests
     private static McpFieldValue Value(int fieldId, string value = "x") => new() { FieldId = fieldId, Value = value };
 
     private static string Refusal(CharacterTypeApi type, params McpFieldValue[] values)
-        => Should.Throw<McpException>(() => CreateCharacterFields.Validate(Fields, type, values)).Message;
+        => Should.Throw<McpException>(() => CharacterFieldsValidator.Validate(Fields, type, values)).Message;
 
     [Fact]
     public void AllRequiredFilled_ReturnsValues()
     {
-        var result = CreateCharacterFields.Validate(
+        var result = CharacterFieldsValidator.Validate(
             Fields, CharacterTypeApi.Player, [Value(NameField, "Гэндальф"), Value(PlayersOnlyField), Value(CheckboxField, "false")]);
 
         result.Keys.ShouldBe([NameField, PlayersOnlyField, CheckboxField], ignoreOrder: true);
@@ -81,7 +81,7 @@ public class CreateCharacterFieldsTests
 
     [Fact]
     public void Npc_DoesNotNeedPlayersOnlyField()
-        => CreateCharacterFields.Validate(Fields, CharacterTypeApi.NonPlayer, [Value(NameField), Value(CheckboxField, "true")])
+        => CharacterFieldsValidator.Validate(Fields, CharacterTypeApi.NonPlayer, [Value(NameField), Value(CheckboxField, "true")])
             .Count.ShouldBe(2);
 
     [Theory]
@@ -104,7 +104,7 @@ public class CreateCharacterFieldsTests
     /// <summary>Пустой обязательный пин-код домен отклонил бы, хотя сайт генерирует его сам.</summary>
     [Fact]
     public void BlankValue_IsNotSent()
-        => CreateCharacterFields.Validate(
+        => CharacterFieldsValidator.Validate(
                 Fields, CharacterTypeApi.NonPlayer, [Value(NameField), Value(CheckboxField, "true"), Value(7, "")])
             .Keys.ShouldBe([NameField, CheckboxField], ignoreOrder: true);
 
@@ -117,18 +117,18 @@ public class CreateCharacterFieldsTests
     public void InconsistentSettings_AreRefused(
         CharacterTypeApi type, bool isHot, bool isAcceptingClaims, string? slotName, int? slotLimit, string expected)
         => Should.Throw<McpException>(
-                () => CreateCharacterFields.ValidateSettings(Fields, type, isHot, isAcceptingClaims, slotName, slotLimit))
+                () => CharacterFieldsValidator.ValidateSettings(Fields, type, isHot, isAcceptingClaims, slotName, slotLimit))
             .Message.ShouldContain(expected);
 
     [Fact]
     public void SlotName_IsRefusedOnlyWhenProjectHasNameField()
     {
-        CreateCharacterFields.ValidateSettings(Fields, CharacterTypeApi.Slot, true, true, "Маг", 0);
+        CharacterFieldsValidator.ValidateSettings(Fields, CharacterTypeApi.Slot, true, true, "Маг", 0);
 
         var nameField = Field(NameField, FieldMandatoryStatusApi.Optional);
         nameField.IsNameField = true;
         Should.Throw<McpException>(
-                () => CreateCharacterFields.ValidateSettings([nameField], CharacterTypeApi.Slot, false, true, "Маг", null))
+                () => CharacterFieldsValidator.ValidateSettings([nameField], CharacterTypeApi.Slot, false, true, "Маг", null))
             .Message.ShouldContain("поле «Поле1» (1)");
     }
 
@@ -136,4 +136,79 @@ public class CreateCharacterFieldsTests
     public void DuplicateField_IsRefused()
         => Refusal(CharacterTypeApi.NonPlayer, Value(NameField, "а"), Value(NameField, "б"), Value(CheckboxField, "true"))
             .ShouldContain("несколько раз");
+
+    /// <summary>
+    /// При правке пропущенные обязательные поля не мешают, а пустое значение — просьба очистить поле. Пробел и список из
+    /// одних запятых домен пустыми не считает и стёр бы ими обязательное поле, поэтому они приводятся к пустой строке.
+    /// </summary>
+    [Theory]
+    [InlineData("String", "", "")]
+    [InlineData("String", " ", "")]
+    [InlineData("MultiSelect", " , ", "")]
+    [InlineData("String", ",", ",")]
+    [InlineData("MultiSelect", "1,2", "1,2")]
+    public void Update_NeedsOnlyChangedFields_AndNormalizesBlank(string type, string value, string expected)
+    {
+        var result = CharacterFieldsValidator.ValidateUpdate(
+            [.. Fields, Field(10, FieldMandatoryStatusApi.Required, type)],
+            CharacterTypeApi.Player, hasApprovedClaim: false, unavailableFieldIds: [], [Value(10, value)]);
+
+        result.ShouldHaveSingleItem().Value.GetString().ShouldBe(expected);
+    }
+
+    [Fact]
+    public void Update_NameAndPinCode_CannotBeCleared()
+    {
+        var name = Field(20, FieldMandatoryStatusApi.Optional);
+        name.IsNameField = true;
+
+        var message = Should.Throw<McpException>(() => CharacterFieldsValidator.ValidateUpdate(
+            [.. Fields, name], CharacterTypeApi.Player, hasApprovedClaim: false, unavailableFieldIds: [],
+            [Value(20, " "), Value(7, "")])).Message;
+
+        message.ShouldContain("поле «Поле20» (20): это поле очистить нельзя");
+        message.ShouldContain("поле «Поле7» (7): это поле очистить нельзя");
+    }
+
+    [Fact]
+    public void Update_FieldOfForeignGroup_IsRefused()
+        => Should.Throw<McpException>(() => CharacterFieldsValidator.ValidateUpdate(
+                Fields, CharacterTypeApi.Player, hasApprovedClaim: false, unavailableFieldIds: [8], [Value(8)]))
+            .Message.ShouldContain("поле «Поле8» (8): поле недоступно персонажу по его группам");
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Update_ClaimField_NeedsApprovedClaim(bool hasApprovedClaim)
+    {
+        var update = () => CharacterFieldsValidator.ValidateUpdate(
+            Fields, CharacterTypeApi.Player, hasApprovedClaim, unavailableFieldIds: [], [Value(ClaimField)]);
+
+        if (hasApprovedClaim)
+        {
+            update().Count.ShouldBe(1);
+        }
+        else
+        {
+            Should.Throw<McpException>(update).Message.ShouldContain("принята заявка");
+        }
+    }
+
+    [Fact]
+    public void Update_ProblemsAreRefused()
+    {
+        var message = Should.Throw<McpException>(() => CharacterFieldsValidator.ValidateUpdate(
+            Fields, CharacterTypeApi.NonPlayer, hasApprovedClaim: false, unavailableFieldIds: [],
+            [Value(PlayersOnlyField), Value(CheckboxField, "да")])).Message;
+
+        message.ShouldStartWith("Поля персонажа не изменены");
+        message.ShouldContain("недоступно для NPC");
+        message.ShouldContain("true или false");
+    }
+
+    [Fact]
+    public void Update_WithoutFields_IsRefused()
+        => Should.Throw<McpException>(() => CharacterFieldsValidator.ValidateUpdate(
+                Fields, CharacterTypeApi.Player, hasApprovedClaim: false, unavailableFieldIds: [], []))
+            .Message.ShouldContain("ни одного поля");
 }
