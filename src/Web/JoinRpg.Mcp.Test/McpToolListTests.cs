@@ -13,7 +13,7 @@ public class McpToolListTests
         names.ShouldBe(
             [
                 "list_projects", "get_project_overview", "list_characters", "search_characters", "get_characters",
-                "search_claims", "get_claims", "get_comments", "add_comment",
+                "search_claims", "get_claims", "get_comments", "add_comment", "get_masters",
                 "search_plots", "get_plots_for_target", "get_plots", "get_plot_elements",
             ],
             ignoreOrder: true,
