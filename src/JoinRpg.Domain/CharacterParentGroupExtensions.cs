@@ -19,8 +19,8 @@ public static class CharacterParentGroupExtensions
 
     /// <summary>
     /// Спецгруппы персонажа — те, в которые он попал автоматически по значениям полей. Руками их
-    /// выбрать нельзя, поэтому в запросах на изменение групп их не бывает, и при сохранении они
-    /// берутся с персонажа.
+    /// выбрать нельзя, поэтому в запросах на изменение групп их не бывает: при сохранении персонажа они
+    /// пересчитываются по значениям полей.
     /// </summary>
     public static IEnumerable<CharacterGroupIdentification> GetDirectSpecialGroupIds(this Character character, ProjectInfo projectInfo)
         => GetDirectGroups(character, projectInfo).Where(g => g.IsSpecial).Select(g => g.Id);

@@ -106,6 +106,27 @@ public class JoinMvcControllerBaseTest
         logger.ErrorCount.ShouldBe(0);
     }
 
+    [Fact]
+    public void AddModelException_FieldNotAvailableException_ShouldAddFriendlyErrorAtFieldWithoutLoggingError()
+    {
+        var logger = new RecordingLogger();
+        var controller = new TestController
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = CreateHttpContext(logger),
+            },
+        };
+
+        controller.CallAddModelException(new FieldNotAvailableException(
+            new ProjectFieldIdentification(new ProjectIdentification(1), 42), "Заклинания"));
+
+        controller.ModelState[""]!.Errors.ShouldHaveSingleItem().ErrorMessage.ShouldContain("«Заклинания» недоступно");
+        controller.ModelState[Web.Models.FieldValueViewModel.HtmlIdPrefix + 42]!.Errors.ShouldHaveSingleItem()
+            .ErrorMessage.ShouldContain("«Заклинания» недоступно");
+        logger.ErrorCount.ShouldBe(0);
+    }
+
     // Регрессия: вместо сообщения показывался ToString() — тип исключения и стек вызовов (#6786).
     // Стек есть только у брошенного исключения, поэтому здесь его именно бросаем.
     [Fact]
